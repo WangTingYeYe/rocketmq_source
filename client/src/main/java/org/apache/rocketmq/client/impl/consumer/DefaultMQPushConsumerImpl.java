@@ -353,6 +353,8 @@ public class DefaultMQPushConsumerImpl implements MQConsumerInner {
 
                             break;
                         case NO_NEW_MSG:
+                            // 本轮 RPC 已经结束。即使仍在队尾，也要把拉取任务重新入队，
+                            // 由 PullMessageService 发起下一次请求，Broker 才能继续等待新消息。
                             pullRequest.setNextOffset(pullResult.getNextBeginOffset());
 
                             DefaultMQPushConsumerImpl.this.correctTagsOffset(pullRequest);
@@ -360,6 +362,8 @@ public class DefaultMQPushConsumerImpl implements MQConsumerInner {
                             DefaultMQPushConsumerImpl.this.executePullRequestImmediately(pullRequest);
                             break;
                         case NO_MATCHED_MSG:
+                            // 过滤掉的记录同样占用队列位点。例如从 10 扫到 14 都没命中，
+                            // 下一次就从返回的 15 开始，不能按交给监听器的消息数来推算。
                             pullRequest.setNextOffset(pullResult.getNextBeginOffset());
 
                             DefaultMQPushConsumerImpl.this.correctTagsOffset(pullRequest);
@@ -435,6 +439,8 @@ public class DefaultMQPushConsumerImpl implements MQConsumerInner {
         );
         try {
             //K2 客户端实际与服务器交互，拉取消息的地方
+            // 下面两个时间管的是不同的事。15 秒写入请求头，供 Broker 判断挂起是否到期。
+            // 30 秒是客户端的 RPC 超时，给 Broker 扫描、重新读取和网络传输留出时间。
             this.pullAPIWrapper.pullKernelImpl(
                 pullRequest.getMessageQueue(),
                 subExpression,
@@ -485,6 +491,8 @@ public class DefaultMQPushConsumerImpl implements MQConsumerInner {
     }
 
     private void correctTagsOffset(final PullRequest pullRequest) {
+        // 下一次从哪儿拉，和已经消费到哪儿，是两个进度。若本地还有消息待消费，
+        // 直接用拉取位点更新消费进度，重启后就可能跳过它们。
         if (0L == pullRequest.getProcessQueue().getMsgCount().get()) {
             this.offsetStore.updateOffset(pullRequest.getMessageQueue(), pullRequest.getNextOffset(), true);
         }

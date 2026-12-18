@@ -32,6 +32,8 @@ public class ManyPullRequest {
 
     public synchronized List<PullRequest> cloneListAndClear() {
         if (!this.pullRequestList.isEmpty()) {
+            // 复制和清空共用一把锁。消息到达和定时扫描即使并发，也只有一方能取走这批请求。
+            // 调用方在锁外检查这批请求，期间新挂起的请求可以继续加入原列表。
             List<PullRequest> result = (ArrayList<PullRequest>) this.pullRequestList.clone();
             this.pullRequestList.clear();
             return result;

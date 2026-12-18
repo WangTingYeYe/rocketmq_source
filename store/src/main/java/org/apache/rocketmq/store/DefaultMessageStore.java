@@ -1948,12 +1948,13 @@ public class DefaultMessageStore implements MessageStore {
 
                             if (dispatchRequest.isSuccess()) {
                                 if (size > 0) {
-                                    //分发CommitLog写入消息
+                                    // 拉取时先查 ConsumeQueue，再按物理位点读 CommitLog。
+                                    // 所以先由 doDispatch 为普通消息构建队列索引，再通知等待中的请求。
                                     DefaultMessageStore.this.doDispatch(dispatchRequest);
-                                    //K2 长轮询： 如果有消息到了主节点，并且开启了长轮询。
                                     if (BrokerRole.SLAVE != DefaultMessageStore.this.getMessageStoreConfig().getBrokerRole()
                                         && DefaultMessageStore.this.brokerConfig.isLongPollingEnable()) {
-                                        //唤醒NotifyMessageArrivingListener的arriving方法，进行一次请求线程的检查
+                                        // K2 长轮询。NotifyMessageArrivingListener 把通知转给 PullRequestHoldService。
+                                        // 这里将消息的逻辑位点加一，与 getMaxOffsetInQueue 的上界含义一致。
                                         DefaultMessageStore.this.messageArrivingListener.arriving(dispatchRequest.getTopic(),
                                             dispatchRequest.getQueueId(), dispatchRequest.getConsumeQueueOffset() + 1,
                                             dispatchRequest.getTagsCode(), dispatchRequest.getStoreTimestamp(),

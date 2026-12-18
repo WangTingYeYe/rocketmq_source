@@ -560,6 +560,8 @@ public class ConsumeQueue {
     }
 
     public long getMaxOffsetInQueue() {
+        // 每条索引占 20 字节。若从位点 0 开始写了 10 条，文件末尾在字节 200，
+        // 这里返回的是下一条的逻辑位点 10。PullRequestHoldService 用它判断队列是否有新数据。
         return this.mappedFileQueue.getMaxOffset() / CQ_STORE_UNIT_SIZE;
     }
 

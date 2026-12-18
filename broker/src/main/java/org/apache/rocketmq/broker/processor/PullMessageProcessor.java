@@ -301,6 +301,8 @@ public class PullMessageProcessor extends AsyncNettyRequestProcessor implements 
                     }
                     break;
                 case NO_MATCHED_MESSAGE:
+                    // 这批索引已经扫过，只是没找到匹配的消息。让客户端从 nextBeginOffset
+                    // 继续拉取，避免把请求挂在已经检查过的位置上。
                     response.setCode(ResponseCode.PULL_RETRY_IMMEDIATELY);
                     break;
                 case OFFSET_FOUND_NULL:
@@ -313,6 +315,7 @@ public class PullMessageProcessor extends AsyncNettyRequestProcessor implements 
                         requestHeader.getQueueOffset(), getMessageResult.getMaxOffset(), channel.remoteAddress());
                     break;
                 case OFFSET_OVERFLOW_ONE:
+                    // 请求的逻辑位点正好等于队尾的下一位，等新消息到达即可，无需纠正位点。
                     response.setCode(ResponseCode.PULL_NOT_FOUND);
                     break;
                 case OFFSET_TOO_SMALL:
@@ -408,9 +411,11 @@ public class PullMessageProcessor extends AsyncNettyRequestProcessor implements 
                     break;
                 case ResponseCode.PULL_NOT_FOUND:
 
+                    // hasSuspendFlag 来自客户端，brokerAllowSuspend 由 Broker 控制。
+                    // 两者都为 true 才延后响应，唤醒时见 executeRequestWhenWakeup。
                     if (brokerAllowSuspend && hasSuspendFlag) {
                         long pollingTimeMills = suspendTimeoutMillisLong;
-                        //K2 消息长轮询
+                        // K2 长轮询沿用请求里的等待时长，短轮询改用 Broker 配置。
                         if (!this.brokerController.getBrokerConfig().isLongPollingEnable()) {
                             pollingTimeMills = this.brokerController.getBrokerConfig().getShortPollingTimeMills();
                         }
@@ -418,11 +423,11 @@ public class PullMessageProcessor extends AsyncNettyRequestProcessor implements 
                         String topic = requestHeader.getTopic();
                         long offset = requestHeader.getQueueOffset();
                         int queueId = requestHeader.getQueueId();
-                        //没有拉取到消息，就再创建一个拉取请求
+                        // PullRequest 保存原命令和 Channel，唤醒后仍通过这条连接回复同一次 RPC。
                         PullRequest pullRequest = new PullRequest(request, channel, pollingTimeMills,
                             this.brokerController.getMessageStore().now(), offset, subscriptionData, messageFilter);
-                        //将请求放入ManyRequestPull请求队列
                         this.brokerController.getPullRequestHoldService().suspendPullRequest(topic, queueId, pullRequest);
+                        // 返回 null 让 NettyRemotingAbstract 跳过本次回写，处理线程可以接下一个请求。
                         response = null;
                         break;
                     }
@@ -464,6 +469,7 @@ public class PullMessageProcessor extends AsyncNettyRequestProcessor implements 
             response.setRemark("store getMessage return null");
         }
 
+        // 首次处理即使挂起也会走到这里。唤醒后不再重复提交请求中携带的消费进度。
         boolean storeOffsetEnable = brokerAllowSuspend;
         storeOffsetEnable = storeOffsetEnable && hasCommitOffsetFlag;
         storeOffsetEnable = storeOffsetEnable
@@ -556,8 +562,11 @@ public class PullMessageProcessor extends AsyncNettyRequestProcessor implements 
             @Override
             public void run() {
                 try {
+                    // 无论是消息到达还是等待超时，都从原位点再拉一次。传 false 禁止再次挂起，
+                    // 这次若仍是 PULL_NOT_FOUND，就把这个结果直接返回给客户端。
                     final RemotingCommand response = PullMessageProcessor.this.processRequest(channel, request, false);
 
+                    // 成功时若已通过 ManyMessageTransfer 直接写回，返回值为 null，避免重复响应。
                     if (response != null) {
                         response.setOpaque(request.getOpaque());
                         response.markResponseType();
